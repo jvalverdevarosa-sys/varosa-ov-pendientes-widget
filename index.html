@@ -193,7 +193,7 @@
   .product-group.expanded .ov-list { display: block; }
   .ov-row {
     display: grid;
-    grid-template-columns: minmax(140px, 1.2fr) minmax(180px, 1.6fr) 100px 90px 70px 60px minmax(180px, 2fr) 130px 110px 80px;
+    grid-template-columns: minmax(110px, 1fr) minmax(130px, 1.3fr) 90px 60px 85px 40px minmax(120px, 1.4fr) 125px 155px 105px 80px;
     gap: 12px;
     padding: 12px 18px 12px 62px;
     align-items: start;
@@ -242,6 +242,8 @@
   .estado-select.estado-Pendiente { border-color: var(--c-warn); color: var(--c-warn); font-weight: 600; }
   .estado-select.estado-En.proceso, .estado-select[data-estado="En proceso"] { border-color: var(--c-info); color: var(--c-info); font-weight: 600; }
   .estado-select.estado-Resuelto { border-color: var(--c-success); color: var(--c-success); font-weight: 600; }
+  /* v3.4: causa del faltante. Ámbar si es A/B y todavía no tiene causa. */
+  .causa-select.sin-causa { border-color: var(--c-warn); background: #FFFBEB; }
 
   .btn-save {
     background: var(--c-cyan);
@@ -363,7 +365,14 @@
 
 <script>
 /* ============================================================
-   VAROSA — OV Pendientes Widget  v3
+   VAROSA — OV Pendientes Widget  v3.4 (3-dic-2026)
+   v3.4: columna "Causa del faltante" (campo Causa_Faltante, 7 opciones
+   acordadas con Proveeduría en la reunión de abastecimiento del 3-dic).
+   Se guarda con el mismo botón Guardar. Si la línea es A/B y no tiene
+   causa, el selector se marca en ámbar. Necesita el flujo n8n
+   varosa_ov_pendientes_webhooks con Causa_Faltante en listar y actualizar.
+   ------------------------------------------------------------
+   v3:
    Cambios respecto a v2:
    - CONFIG.DEBUG = false (apagado para producción)
    - saveRow() hace refresh silencioso del registro antes de PATCH
@@ -377,6 +386,18 @@ const CONFIG = {
   EP_ACTUALIZAR:'/ov-pendientes-actualizar',
   DEBUG: false   // apagado en producción
 };
+
+// v3.4: opciones del campo Causa_Faltante (Seguimiento_OV_Pendientes, Portal OPERACIONES).
+// Deben ser exactamente las mismas del formulario y del webhook ov-pendientes-actualizar.
+const CAUSAS = [
+  'Desabastecimiento del proveedor',
+  'Producto descontinuado',
+  'Atraso en la entrega del proveedor',
+  'Diferencia de inventario',
+  'Mercadería pendiente de ingreso',
+  'Aumento de demanda no previsto',
+  'Planificación de compras'
+];
 
 const state = {
   raw: [],
@@ -589,7 +610,7 @@ function renderGroup(g) {
       </div>
       ${open ? `
       <div class="ov-list">
-        <div class="ov-row-headers" style="display: grid; grid-template-columns: minmax(140px, 1.2fr) minmax(180px, 1.6fr) 100px 90px 70px 60px minmax(180px, 2fr) 130px 110px 80px; gap: 12px;">
+        <div class="ov-row-headers" style="display: grid; grid-template-columns: minmax(110px, 1fr) minmax(130px, 1.3fr) 90px 60px 85px 40px minmax(120px, 1.4fr) 125px 155px 105px 80px; gap: 12px;">
           <div>OV / Vendedor</div>
           <div>Cliente</div>
           <div>Fecha OV</div>
@@ -598,6 +619,7 @@ function renderGroup(g) {
           <div>ABC</div>
           <div>Comentario</div>
           <div>ETA</div>
+          <div>Causa del faltante</div>
           <div>Estado</div>
           <div></div>
         </div>
@@ -611,6 +633,7 @@ function renderRow(r) {
   const estado = normEstado(r.Estado);
   const eta = formatFechaInput(r.ETA);
   const abc = (r.Clasificacion_ABC || '').toString().toUpperCase().charAt(0);
+  const causa = (r.Causa_Faltante || '').toString().trim();
 
   return `
     <div class="ov-row" data-id="${escapeAttr(id)}">
@@ -649,6 +672,13 @@ function renderRow(r) {
         <input type="date" class="ov-input" data-field="ETA" data-id="${escapeAttr(id)}" value="${eta}">
       </div>
       <div class="cell">
+        <span class="cell-label">Causa del faltante</span>
+        <select class="ov-select causa-select${(!causa && (abc==='A'||abc==='B')) ? ' sin-causa' : ''}" data-field="Causa_Faltante" data-id="${escapeAttr(id)}" title="Causa del faltante (la registra Proveeduría)">
+          <option value="" ${!causa ? 'selected':''}>— Elegir causa —</option>
+          ${CAUSAS.map(c => `<option value="${escapeAttr(c)}" ${causa===c ? 'selected':''}>${escapeHtml(c)}</option>`).join('')}
+        </select>
+      </div>
+      <div class="cell">
         <span class="cell-label">Estado</span>
         <select class="ov-select estado-select" data-field="Estado" data-id="${escapeAttr(id)}" data-estado="${estado}">
           <option value="Pendiente"  ${estado==='Pendiente'  ? 'selected':''}>Pendiente</option>
@@ -666,7 +696,7 @@ function renderRow(r) {
 /* ============================================================
    EDICIÓN / GUARDADO  (con refresh silencioso + snapshot previo)
    ============================================================ */
-const dirtyMap = new Map(); // id -> { Comentario?, ETA?, Estado? }
+const dirtyMap = new Map(); // id -> { Comentario?, ETA?, Estado?, Causa_Faltante? }
 
 function onCellChange(e) {
   const el = e.target;
@@ -699,6 +729,7 @@ function onCellChange(e) {
     if (btn) btn.disabled = !dirtyMap.has(id);
   }
   if (field === 'Estado') el.dataset.estado = newVal;
+  if (field === 'Causa_Faltante') el.classList.remove('sin-causa');
 }
 
 /**
@@ -751,12 +782,14 @@ async function saveRow(id) {
     const etaPreviaStr = formatFechaInput(snapshotFresco.ETA) || null;  // YYYY-MM-DD o null
     const estadoPrevio = normEstado(snapshotFresco.Estado);
     const comentarioPrevio = snapshotFresco.Comentario || '';
+    const causaPrevia = snapshotFresco.Causa_Faltante || '';
 
     // Los valores "nuevos": si el usuario los editó → usar lo editado.
     // Si no los editó → mantener el valor fresco del servidor (no cambia).
     const etaNuevaStr = ('ETA' in changes) ? (changes.ETA || null) : etaPreviaStr;
     const estadoNuevo = ('Estado' in changes) ? changes.Estado : estadoPrevio;
     const comentarioNuevo = ('Comentario' in changes) ? changes.Comentario : comentarioPrevio;
+    const causaNueva = ('Causa_Faltante' in changes) ? changes.Causa_Faltante : causaPrevia;
 
     const payload = {
       // Identificadores
@@ -779,6 +812,7 @@ async function saveRow(id) {
       ...( 'Comentario' in changes ? { Comentario: changes.Comentario } : {} ),
       ...( 'ETA'        in changes ? { ETA: changes.ETA } : {} ),
       ...( 'Estado'     in changes ? { Estado: changes.Estado } : {} ),
+      ...( 'Causa_Faltante' in changes ? { Causa_Faltante: changes.Causa_Faltante } : {} ),
 
       // Snapshot previo vs nuevo (para que el workflow de notificaciones decida)
       eta_previa: etaPreviaStr,
@@ -786,7 +820,9 @@ async function saveRow(id) {
       estado_previo: estadoPrevio,
       estado_nuevo: estadoNuevo,
       comentario_previo: comentarioPrevio,
-      comentario_nuevo: comentarioNuevo
+      comentario_nuevo: comentarioNuevo,
+      causa_previa: causaPrevia,
+      causa_nueva: causaNueva
     };
 
     if (CONFIG.DEBUG) console.log('PATCH payload:', payload);
@@ -805,7 +841,8 @@ async function saveRow(id) {
       ...snapshotFresco,
       Comentario: comentarioNuevo,
       ETA: etaNuevaStr || '',
-      Estado: estadoNuevo
+      Estado: estadoNuevo,
+      Causa_Faltante: causaNueva
     });
 
     dirtyMap.delete(id);
@@ -843,7 +880,7 @@ async function saveRow(id) {
  * Si está vacío, no hay conflicto.
  */
 function detectarConflictos(local, fresco, changes) {
-  const camposAComparar = ['Comentario', 'ETA', 'Estado'];
+  const camposAComparar = ['Comentario', 'ETA', 'Estado', 'Causa_Faltante'];
   const conflictos = [];
 
   for (const campo of camposAComparar) {
